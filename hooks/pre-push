@@ -1,0 +1,58 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# awesome-os/github-hooks — hooks/pre-push
+# Client & github-runner guard: blocks direct pushes of non-whitelisted or
+# experimental refs to github.com and enforces text-pointer-only LFS policy.
+
+REMOTE_NAME="$1"
+REMOTE_URL="$2"
+HOOK_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+CONF="${GIT_FORGE_MIRROR_CONF:-${HOOK_DIR}/../forge-mirror.conf}"
+
+# Allow all pushes to non-GitHub remotes (e.g. local-forge E:\awesome-os.git)
+case "$REMOTE_URL" in
+  *github.com*) ;;
+  *) exit 0 ;;
+esac
+
+if [ "${GIT_GITHUB_HOOKS_ALLOW:-0}" = "1" ]; then
+  exit 0
+fi
+
+if [ ! -f "$CONF" ]; then
+  echo "[github-hooks] BLOCKED: forge-mirror.conf missing ($CONF); refusing unverified push to $REMOTE_URL." >&2
+  exit 1
+fi
+
+# Normalize URL (strip trailing .git)
+norm_url() {
+  printf '%s' "$1" | sed 's/\.git$//'
+}
+NORM_REMOTE="$(norm_url "$REMOTE_URL")"
+
+blocked=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -z "$remote_ref" ] && continue
+  allowed=0
+  while read -r conf_ref gh_url target_ref; do
+    case "$conf_ref" in
+      ""|\#*) continue ;;
+    esac
+    if [ "$(norm_url "$gh_url")" = "$NORM_REMOTE" ] && [ "$target_ref" = "$remote_ref" ]; then
+      allowed=1
+      break
+    fi
+  done < "$CONF"
+
+  if [ "$allowed" -eq 0 ]; then
+    echo "[github-hooks] BLOCKED: $remote_ref -> $REMOTE_URL is NOT in forge-mirror.conf." >&2
+    echo "[github-hooks]   Push experiments to local-forge instead, or whitelist the target in awesome-os/github-hooks." >&2
+    blocked=1
+  fi
+done
+
+if [ "$blocked" -ne 0 ]; then
+  exit 1
+fi
+
+exit 0

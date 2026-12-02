@@ -1,0 +1,56 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# awesome-os/github-hooks — hooks/post-receive
+# Server-side local-forge -> GitHub whitelist mirror hook.
+# Mirrors ONLY refs listed in forge-mirror.conf to GitHub with GIT_LFS_SKIP_PUSH=1
+# so GitHub stores text LFS pointers only while binary assets stay in local LFS.
+
+HOOK_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+CONF="${GIT_FORGE_MIRROR_CONF:-}"
+if [ -z "$CONF" ]; then
+  if [ -f "${GIT_DIR:-.}/forge-mirror.conf" ]; then
+    CONF="${GIT_DIR:-.}/forge-mirror.conf"
+  elif [ -f "${HOOK_DIR}/../forge-mirror.conf" ]; then
+    CONF="${HOOK_DIR}/../forge-mirror.conf"
+  fi
+fi
+
+ZERO_OID="0000000000000000000000000000000000000000"
+
+if [ "${GIT_FORGE_NO_GITHUB:-0}" = "1" ]; then
+  echo "[github-hooks] GIT_FORGE_NO_GITHUB=1 — skipping GitHub mirror."
+  exit 0
+fi
+
+if [ -z "$CONF" ] || [ ! -f "$CONF" ]; then
+  echo "[github-hooks] WARN: forge-mirror.conf not found — skipping GitHub mirror."
+  exit 0
+fi
+
+while read -r oldrev newrev refname; do
+  if [ "$newrev" = "$ZERO_OID" ]; then
+    echo "[github-hooks] $refname deleted locally — refusing auto-delete on GitHub."
+    continue
+  fi
+
+  matched=0
+  while read -r conf_ref gh_url target_ref; do
+    case "$conf_ref" in
+      ""|\#*) continue ;;
+    esac
+    if [ "$conf_ref" = "$refname" ]; then
+      matched=1
+      echo "[github-hooks] mirroring $refname -> $gh_url ($target_ref) [LFS text-pointers only]..."
+      if GIT_LFS_SKIP_PUSH=1 git push --no-verify "$gh_url" "${newrev}:${target_ref}"; then
+        echo "[github-hooks] OK: $refname mirrored to $gh_url"
+      else
+        echo "[github-hooks] WARN: failed to mirror $refname to $gh_url (local push preserved)"
+      fi
+    fi
+  done < "$CONF"
+
+  if [ "$matched" -eq 0 ]; then
+    echo "[github-hooks] $refname is local-only (not in forge-mirror.conf) — kept private in local forge."
+  fi
+done
+exit 0
